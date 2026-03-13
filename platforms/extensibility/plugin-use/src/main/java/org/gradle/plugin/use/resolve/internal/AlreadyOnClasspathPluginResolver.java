@@ -29,6 +29,9 @@ import org.gradle.plugin.use.PluginId;
 import org.gradle.plugin.use.tracker.internal.PluginVersionTracker;
 import org.jspecify.annotations.Nullable;
 
+import java.io.File;
+import java.net.URL;
+
 /**
  * Resolves a plugin either by determining that it is already on the classpath
  * or by delegating to another resolver.
@@ -85,11 +88,15 @@ public class AlreadyOnClasspathPluginResolver implements PluginResolver {
 
         String existingVersion = pluginVersionTracker.findPluginVersionAt(parentLoaderScope, pluginId.getId());
         if (existingVersion == null) {
-            throw new InvalidPluginRequestException(
-                pluginRequest,
-                "The request for this plugin could not be satisfied because " +
-                    "the plugin is already on the classpath with an unknown version, so compatibility cannot be checked."
-            );
+            String classpathOrigin = findPluginClasspathOrigin(pluginId);
+            if (classpathOrigin == null || !new File(classpathOrigin).getName().endsWith("-" + version + ".jar")) {
+                throw new InvalidPluginRequestException(
+                    pluginRequest,
+                    "The request for this plugin could not be satisfied because " +
+                        "the plugin is already on the classpath with an unknown version (" + classpathOrigin + "), so compatibility cannot be checked."
+                );
+            }
+            return resolveAlreadyOnClasspath(pluginId, version);
         } else if (!existingVersion.equals(version)) {
             throw new InvalidPluginRequestException(
                 pluginRequest,
@@ -118,6 +125,31 @@ public class AlreadyOnClasspathPluginResolver implements PluginResolver {
         } else {
             return PluginResolutionResult.notFound("Classpath", "Plugin with id '" + pluginId + "' not found.");
         }
+    }
+
+    @Nullable
+    private String findPluginClasspathOrigin(PluginId pluginId) {
+        try {
+            ClassLoader classLoader = parentLoaderScope.getLocalClassLoader();
+            URL resource = classLoader.getResource("META-INF/gradle-plugins/" + pluginId + ".properties");
+            if (resource != null) {
+                String path = resource.getPath();
+                // URL path looks like: file:/path/to/plugin.jar!/META-INF/...
+                int jarSeparator = path.indexOf('!');
+                if (jarSeparator > 0) {
+                    String jarPath = path.substring(0, jarSeparator);
+                    // Strip "file:" prefix if present
+                    if (jarPath.startsWith("file:")) {
+                        jarPath = jarPath.substring(5);
+                    }
+                    return jarPath;
+                }
+                return path;
+            }
+        } catch (Exception e) {
+            // Best effort - don't fail resolution because of this
+        }
+        return null;
     }
 
     private boolean isPresentOnClasspath(PluginId pluginId) {
